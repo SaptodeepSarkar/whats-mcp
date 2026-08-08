@@ -240,12 +240,22 @@ export class WhatsAppClient {
         if (!prev || Number(m.messageTimestamp ?? 0) > Number(prev.messageTimestamp ?? 0)) latest.set(jid, m)
       }
       for (const [jid, m] of latest) {
-        if (!this.lastKeys.has(jid)) this.lastKeys.set(jid, m.key)
+        // prefer a key with participant (group read receipts need it)
+        const cur = this.lastKeys.get(jid)
+        if (!cur || (m.key.participant && !cur.participant)) this.lastKeys.set(jid, m.key)
         const chat = this.chats.get(jid)
         if (chat && !chat.lastMessage) {
           chat.lastMessage = { text: extractText(m), timestamp: tsToIso(m.messageTimestamp), fromMe: !!m.key?.fromMe }
           this.chats.set(jid, chat)
         }
+        // buffer the synced history too, so read_chat can show it (deduped by id)
+        if (!this.buffer.some((b) => b.id === m.key.id)) {
+          this.buffer.push({ jid, id: m.key.id, timestamp: tsToIso(m.messageTimestamp), text: extractText(m), fromMe: !!m.key?.fromMe })
+        }
+      }
+      if (this.buffer.length > MAX_BUFFER) {
+        this.buffer.sort((a, b) => (a.timestamp < b.timestamp ? -1 : 1))
+        this.buffer.splice(0, this.buffer.length - MAX_BUFFER)
       }
       for (const c of contacts) this.contacts.set(c.id, c)
       this.logger.info(`history sync: ${contacts.length} contacts, ${chats.length} chats`)
