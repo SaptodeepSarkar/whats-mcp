@@ -1,6 +1,6 @@
 {
   "name": "whats-mcp",
-  "version": "0.8.0",
+  "version": "0.8.4",
   "description": "MCP server for WhatsApp via official linked-devices protocol (Baileys). Link once with a QR scan, then read/send messages, search contacts, and more — no browser needed. Runs as a 24/7 systemd daemon.",
   "type": "module",
   "main": "src/index.js",
@@ -11,6 +11,7 @@
     "start": "node src/index.js",
     "serve": "WHATSAPP_MCP_PORT=8787 node src/index.js",
     "smoke": "node scripts/smoke-test.mjs",
+    "test": "npm run smoke",
     "show-qr": "node scripts/show-qr.mjs"
   },
   "keywords": [
