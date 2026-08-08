@@ -111,9 +111,11 @@ export class WhatsAppClient {
   }
 
   async stop() {
+    // NOTE: never call sock.logout() here — that UNLINKS the device from the
+    // account and forces a re-scan. A clean stop must preserve the session:
+    // just end the websocket; creds stay valid and reconnect on next start.
     this.stopped = true
     if (this.sock) {
-      try { await this.sock.logout() } catch { /* ignore */ }
       try { this.sock.end(undefined) } catch { /* ignore */ }
     }
   }

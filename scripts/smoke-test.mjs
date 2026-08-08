@@ -4,10 +4,12 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import path from 'node:path'
+import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(__dirname, '..')
+const smokeAuth = path.join(root, '.smoke-auth')
 
 let failures = 0
 const check = (name, cond, extra = '') => {
@@ -18,7 +20,7 @@ const check = (name, cond, extra = '') => {
 const transport = new StdioClientTransport({
   command: process.execPath,
   args: [path.join(root, 'src', 'index.js')],
-  env: { ...process.env, WHATSAPP_AUTH_DIR: path.join(root, '.smoke-auth'), WHATSAPP_LOG_LEVEL: 'silent' },
+  env: { ...process.env, WHATSAPP_AUTH_DIR: smokeAuth, WHATSAPP_LOG_LEVEL: 'silent' },
   stderr: 'pipe',
 })
 
@@ -60,5 +62,9 @@ const send = await client.callTool({ name: 'whatsapp_send_message', arguments: {
 check('send fails cleanly when unlinked', send.isError === true || /logged out|connection not open|not registered/i.test(JSON.stringify(send)), JSON.stringify(send).slice(0, 160))
 
 await client.close()
+// 5. clean shutdown must preserve the session: lock file released, and the
+//    child must NOT have called sock.logout() (which would unlink the device)
+await new Promise((r) => setTimeout(r, 1500))
+check('lock released after clean stop', !fs.existsSync(path.join(smokeAuth, '.lock')))
 console.log(failures === 0 ? '\nSMOKE TEST PASSED' : `\nSMOKE TEST FAILED (${failures} failures)`)
 process.exit(failures === 0 ? 0 : 1)

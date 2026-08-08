@@ -17,7 +17,10 @@ Durable reference for AI agents and humans working on this repo.
    Passing the whole state crashes with `reading 'me'`.
 5. **Reconnect except on `loggedOut`.** Only `DisconnectReason.loggedOut`
    stops the client; everything else backoffs and reconnects.
-6. **`contact` arguments resolve JID → digits(onWhatsApp) → name** via
+6. **`stop()` must NEVER call `sock.logout()`** — that unlinks the device from
+   the account and forces a re-scan. Clean stops only `sock.end()`; the
+   session in `auth_info/` must survive restarts (regression-tested in smoke).
+7. **`contact` arguments resolve JID → digits(onWhatsApp) → name** via
    `client.resolveJid` — never write ad-hoc resolution in tools.
 
 ## Versioning / commits

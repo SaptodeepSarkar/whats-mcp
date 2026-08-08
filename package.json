@@ -1,6 +1,6 @@
 {
   "name": "whats-mcp",
-  "version": "0.1.0",
+  "version": "0.7.0",
   "description": "MCP server for WhatsApp via official linked-devices protocol (Baileys). Link once with a QR scan, then read/send messages, search contacts, and more — no browser needed.",
   "type": "module",
   "main": "src/index.js",
@@ -9,7 +9,8 @@
   },
   "scripts": {
     "start": "node src/index.js",
-    "smoke": "node scripts/smoke-test.mjs"
+    "smoke": "node scripts/smoke-test.mjs",
+    "show-qr": "node scripts/show-qr.mjs"
   },
   "keywords": [
     "whatsapp",
@@ -24,6 +25,7 @@
     "@modelcontextprotocol/sdk": "^1.30.0",
     "@whiskeysockets/baileys": "6.7.24",
     "pino": "^9.7.0",
+    "qrcode": "^1.5.4",
     "qrcode-terminal": "^0.12.0",
     "zod": "^3.25.76"
   }
