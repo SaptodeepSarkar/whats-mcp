@@ -10,6 +10,8 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys'
 import pino from 'pino'
 import qrcode from 'qrcode-terminal'
+import { writeFileSync, unlinkSync, existsSync } from 'node:fs'
+import path from 'node:path'
 
 const MAX_BUFFER = 1000
 const MAX_BACKOFF_MS = 30000
@@ -127,12 +129,14 @@ export class WhatsAppClient {
         this.qr = u.qr
         this.qrAt = Date.now()
         this.linked = false
+        this.persistQr(u.qr)
       }
       if (u.isNewLogin) {
         this.qr = null
         this.qrAt = null
         this.linked = true
         this.backoff = 0
+        this.clearQrFiles()
       }
       if (u.connection === 'open') {
         this.connection = 'open'
@@ -265,6 +269,26 @@ export class WhatsAppClient {
 
   renderQr(raw) {
     return new Promise((resolve) => qrcode.generate(raw, { small: true }, (qr) => resolve(qr)))
+  }
+
+  // Headless linking: write the current QR into the auth dir so any process
+  // (or the user) can read it without touching the MCP stream. Files are
+  // removed once the device is linked. They contain a live session-linking
+  // token — that's why they live inside the (git-ignored, private) auth dir.
+  persistQr(raw) {
+    try {
+      writeFileSync(path.join(this.authDir, 'link-qr.txt'), raw)
+      qrcode.generate(raw, { small: true }, (ascii) => {
+        try { writeFileSync(path.join(this.authDir, 'link-qr-ascii.txt'), ascii) } catch { /* ignore */ }
+      })
+    } catch { /* ignore */ }
+  }
+
+  clearQrFiles() {
+    for (const f of ['link-qr.txt', 'link-qr-ascii.txt']) {
+      const p = path.join(this.authDir, f)
+      try { if (existsSync(p)) unlinkSync(p) } catch { /* ignore */ }
+    }
   }
 
   qrInfo() {
