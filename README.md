@@ -42,6 +42,9 @@ Key properties:
 
 ## Quick start
 
+> Full step-by-step install guide for **Windows, macOS and Linux** (Node
+> setup, QR linking, 24/7 service for each OS): **[docs/INSTALL.md](docs/INSTALL.md)**.
+
 ```bash
 # 1. install
 npm install

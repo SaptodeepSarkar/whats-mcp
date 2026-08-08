@@ -19,7 +19,7 @@ const wrap = (fn) => async (args) => {
 const contactSchema = z.string().min(1).describe('Contact: saved name, phone number with country code (e.g. 919876543210), or full JID (e.g. 919876543210@s.whatsapp.net)')
 
 export function buildServer(client) {
-  const server = new McpServer({ name: 'whats-mcp', version: '0.1.0' })
+  const server = new McpServer({ name: 'whats-mcp', version: '1.0.0' })
 
   server.registerTool('whatsapp_get_status', {
     title: 'WhatsApp connection status',
