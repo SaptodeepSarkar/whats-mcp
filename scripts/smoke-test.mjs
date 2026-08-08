@@ -3,9 +3,12 @@
 // Run: npm run smoke
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { spawn } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { WhatsAppClient } from '../src/whatsapp.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(__dirname, '..')
@@ -66,5 +69,44 @@ await client.close()
 //    child must NOT have called sock.logout() (which would unlink the device)
 await new Promise((r) => setTimeout(r, 1500))
 check('lock released after clean stop', !fs.existsSync(path.join(smokeAuth, '.lock')))
+
+// 6. regression: contactSummary must tolerate an empty contacts index
+//    (whatsapp_read_chat crashed on `c.id` when the jid wasn't indexed)
+const wc = new WhatsAppClient({ authDir: smokeAuth, logLevel: 'silent' })
+check('contactSummary(undefined) returns null', wc.contactSummary(undefined) === null)
+check('contactSummary(null) returns null', wc.contactSummary(null) === null)
+
+// 7. daemon mode: StreamableHTTP server (systemd deployment path)
+const daemonAuth = path.join(root, '.smoke-auth-daemon')
+const daemonPort = 18787 + Math.floor(Math.random() * 1000)
+const daemon = spawn(process.execPath, [path.join(root, 'src', 'index.js')], {
+  env: { ...process.env, WHATSAPP_AUTH_DIR: daemonAuth, WHATSAPP_MCP_PORT: String(daemonPort), WHATSAPP_LOG_LEVEL: 'silent' },
+  stdio: ['ignore', 'ignore', 'pipe'],
+})
+let healthy = false
+for (let i = 0; i < 40 && !healthy; i++) {
+  try { healthy = (await fetch(`http://127.0.0.1:${daemonPort}/health`)).ok } catch { /* not up yet */ }
+  if (!healthy) await new Promise((r) => setTimeout(r, 250))
+}
+check('daemon /health responds', healthy)
+if (healthy) {
+  const dclient = new Client({ name: 'smoke-daemon', version: '1.0.0' })
+  const dtransport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${daemonPort}/mcp`))
+  await dclient.connect(dtransport)
+  const dst = await dclient.callTool({ name: 'whatsapp_get_status', arguments: {} })
+  check('daemon get_status works over HTTP', dst.isError !== true && JSON.stringify(dst).includes('"ok":true'))
+  await dclient.close()
+  // second client, back-to-back: a stale session must not block a fresh one
+  const dclient2 = new Client({ name: 'smoke2', version: '1.0.0' })
+  const dtransport2 = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${daemonPort}/mcp`))
+  await dclient2.connect(dtransport2)
+  const dst2 = await dclient2.callTool({ name: 'whatsapp_get_status', arguments: {} })
+  check('daemon accepts a second client after first disconnect', dst2.isError !== true && JSON.stringify(dst2).includes('"ok":true'))
+  await dclient2.close()
+}
+daemon.kill('SIGTERM')
+await new Promise((r) => setTimeout(r, 1200))
+check('daemon lock released after SIGTERM', !fs.existsSync(path.join(daemonAuth, '.lock')))
+
 console.log(failures === 0 ? '\nSMOKE TEST PASSED' : `\nSMOKE TEST FAILED (${failures} failures)`)
 process.exit(failures === 0 ? 0 : 1)

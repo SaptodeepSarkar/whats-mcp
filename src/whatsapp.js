@@ -10,10 +10,11 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys'
 import pino from 'pino'
 import qrcode from 'qrcode-terminal'
-import { writeFileSync, unlinkSync, existsSync } from 'node:fs'
+import { writeFileSync, readFileSync, unlinkSync, existsSync } from 'node:fs'
 import path from 'node:path'
 
 const MAX_BUFFER = 1000
+const MAX_UNREAD = 500 // persisted unread messages kept in auth_dir/unread.json
 const MAX_BACKOFF_MS = 30000
 const QR_TTL_SECONDS = 60 // first QR lives ~60s, subsequent ~20s (Baileys default)
 
@@ -74,6 +75,11 @@ export class WhatsAppClient {
     this.lastKeys = new Map() // jid -> WAMessageKey of last message (for mark-read)
     this.buffer = [] // recent incoming 'notify' messages (newest last)
     this.calls = [] // recent WACallEvent[]
+    this.unread = [] // unread incoming messages {jid,id,timestamp,text} — persisted to auth_dir/unread.json
+    this.unreadSaveTimer = null
+    this.loadUnread()
+    this.contactsSaveTimer = null
+    this.loadContacts()
   }
 
   // ---- lifecycle ----------------------------------------------------------
@@ -115,8 +121,47 @@ export class WhatsAppClient {
     // account and forces a re-scan. A clean stop must preserve the session:
     // just end the websocket; creds stay valid and reconnect on next start.
     this.stopped = true
+    if (this.unreadSaveTimer) clearTimeout(this.unreadSaveTimer)
+    this.saveUnread()
+    if (this.contactsSaveTimer) clearTimeout(this.contactsSaveTimer)
+    this.saveContacts()
     if (this.sock) {
       try { this.sock.end(undefined) } catch { /* ignore */ }
+    }
+  }
+
+  // ---- unread persistence ---------------------------------------------------
+  // The daemon may be restarted at any time (systemd, reboot). Unread messages
+  // survive in auth_dir/unread.json so `whatsapp_read_unread` still works
+  // after a restart, instead of only tracking messages seen since boot.
+
+  loadUnread() {
+    try {
+      const p = path.join(this.authDir, 'unread.json')
+      if (!existsSync(p)) return
+      const data = JSON.parse(readFileSync(p, 'utf8'))
+      if (!Array.isArray(data)) return
+      this.unread = data
+        .filter((m) => m && typeof m.jid === 'string' && typeof m.id === 'string')
+        .slice(-MAX_UNREAD)
+    } catch (err) {
+      this.logger.warn({ err: err?.message }, 'failed to load unread.json')
+    }
+  }
+
+  scheduleUnreadSave() {
+    if (this.unreadSaveTimer) clearTimeout(this.unreadSaveTimer)
+    this.unreadSaveTimer = setTimeout(() => {
+      this.unreadSaveTimer = null
+      this.saveUnread()
+    }, 1500)
+  }
+
+  saveUnread() {
+    try {
+      writeFileSync(path.join(this.authDir, 'unread.json'), JSON.stringify(this.unread))
+    } catch (err) {
+      this.logger.warn({ err: err?.message }, 'failed to save unread.json')
     }
   }
 
@@ -148,6 +193,10 @@ export class WhatsAppClient {
         this.backoff = 0
         this.logger.info('WhatsApp connection open')
         this.phone = this.phone || this.guessPhone()
+        // NOTE: Baileys 6.7.24 has NO fetchContacts/fetchChats and the phone
+        // does not always push a history sync on reconnect — the contacts/chats
+        // index is seeded from events and persisted to auth_dir so it survives
+        // restarts (see loadContacts/saveContacts).
       }
       if (u.connection === 'close') {
         this.connection = 'close'
@@ -178,16 +227,19 @@ export class WhatsAppClient {
       }
       for (const c of contacts) this.contacts.set(c.id, c)
       this.logger.info(`history sync: ${contacts.length} contacts, ${chats.length} chats`)
+      this.scheduleContactsSave()
     })
 
     sock.ev.on('contacts.upsert', (upserts) => {
       for (const c of upserts) this.contacts.set(c.id, c)
+      this.scheduleContactsSave()
     })
     sock.ev.on('contacts.update', (updates) => {
       for (const u of updates) {
         const prev = this.contacts.get(u.id)
         if (prev) this.contacts.set(u.id, { ...prev, ...u })
       }
+      this.scheduleContactsSave()
     })
 
     sock.ev.on('chats.update', (updates) => {
@@ -223,6 +275,9 @@ export class WhatsAppClient {
           chat.unreadCount = (chat.unreadCount ?? 0) + 1
           chat.lastMessage = { text: entry.text, timestamp: entry.timestamp, fromMe: false }
           this.chats.set(jid, chat)
+          this.unread.push({ jid, id: m.key.id, timestamp: entry.timestamp, text: entry.text })
+          if (this.unread.length > MAX_UNREAD) this.unread.splice(0, this.unread.length - MAX_UNREAD)
+          this.scheduleUnreadSave()
         }
         if (m.key.id) this.lastKeys.set(jid, m.key)
       }
@@ -304,6 +359,40 @@ export class WhatsAppClient {
 
   // ---- contacts -----------------------------------------------------------
 
+  // ---- contacts persistence --------------------------------------------------
+  // Same rationale as unread.json: the 24/7 daemon may restart (systemd, boot)
+  // and the phone doesn't always re-push the full contact list, so the index
+  // is written to auth_dir/contacts.json whenever it changes.
+
+  loadContacts() {
+    try {
+      const p = path.join(this.authDir, 'contacts.json')
+      if (!existsSync(p)) return
+      const data = JSON.parse(readFileSync(p, 'utf8'))
+      if (!Array.isArray(data)) return
+      for (const c of data) if (c && typeof c.id === 'string') this.contacts.set(c.id, c)
+      this.logger.info(`loaded ${this.contacts.size} persisted contacts`)
+    } catch (err) {
+      this.logger.warn({ err: err?.message }, 'failed to load contacts.json')
+    }
+  }
+
+  scheduleContactsSave() {
+    if (this.contactsSaveTimer) clearTimeout(this.contactsSaveTimer)
+    this.contactsSaveTimer = setTimeout(() => {
+      this.contactsSaveTimer = null
+      this.saveContacts()
+    }, 1500)
+  }
+
+  saveContacts() {
+    try {
+      writeFileSync(path.join(this.authDir, 'contacts.json'), JSON.stringify([...this.contacts.values()]))
+    } catch (err) {
+      this.logger.warn({ err: err?.message }, 'failed to save contacts.json')
+    }
+  }
+
   searchContacts(query, limit = 10) {
     const q = String(query ?? '').trim().toLowerCase()
     const results = []
@@ -324,6 +413,7 @@ export class WhatsAppClient {
   }
 
   contactSummary(c) {
+    if (!c) return null // contacts index may not have this jid yet (empty sync)
     const id = c.id ?? ''
     return {
       jid: id,
@@ -387,13 +477,19 @@ export class WhatsAppClient {
   async readChat(contact, limit = 20) {
     await this.ensureOpen()
     const jid = await this.resolveJid(contact)
-    const msgs = this.buffer.filter((m) => m.jid === jid).slice(-limit)
+    // buffer (this run) ∪ persisted unread (previous runs) — dedupe by id
+    const byId = new Map()
+    for (const m of this.unread.filter((m) => m.jid === jid)) byId.set(m.id, m)
+    for (const m of this.buffer.filter((m) => m.jid === jid)) byId.set(m.id, m)
+    const msgs = [...byId.values()]
+      .sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)))
+      .slice(-limit)
     const chat = this.chats.get(jid)
     // if we have no buffered history yet, note it — full history needs a sync
     return {
       jid,
       name: this.contactSummary(this.contacts.get(jid))?.name ?? null,
-      unreadCount: chat?.unreadCount ?? 0,
+      unreadCount: this.unread.filter((m) => m.jid === jid).length || (chat?.unreadCount ?? 0),
       messageCount: msgs.length,
       messages: msgs.map((m) => ({ ...m, jid: undefined })),
       note: msgs.length < limit && !chat ? 'only messages received since server start are available; full history sync arrives via messaging-history.set' : undefined,
@@ -401,16 +497,28 @@ export class WhatsAppClient {
   }
 
   unreadChats(limitPerChat = 5, maxChats = 20) {
-    const out = []
+    // group persisted unread messages by chat; fall back to WhatsApp-reported
+    // unread counts for chats with no buffered messages (e.g. unread from
+    // before the daemon started)
+    const byJid = new Map()
+    for (const m of this.unread) {
+      if (!byJid.has(m.jid)) byJid.set(m.jid, [])
+      byJid.get(m.jid).push(m)
+    }
     for (const [jid, chat] of this.chats) {
-      if ((chat.unreadCount ?? 0) <= 0) continue
-      const msgs = this.buffer.filter((m) => m.jid === jid && !m.fromMe).slice(-limitPerChat)
+      if ((chat.unreadCount ?? 0) > 0 && !byJid.has(jid)) byJid.set(jid, [])
+    }
+    const out = []
+    for (const [jid, msgs] of byJid) {
+      const chatCount = this.chats.get(jid)?.unreadCount ?? 0
       out.push({
         jid,
         name: this.contactSummary(this.contacts.get(jid))?.name ?? null,
-        unreadCount: chat.unreadCount,
-        lastMessage: chat.lastMessage,
-        recent: msgs.map((m) => ({ ...m, jid: undefined })),
+        unreadCount: Math.max(msgs.length, chatCount),
+        lastMessage: msgs.length
+          ? { text: msgs.at(-1).text, timestamp: msgs.at(-1).timestamp, fromMe: false }
+          : this.chats.get(jid)?.lastMessage ?? null,
+        recent: msgs.slice(-limitPerChat).map(({ jid: _j, ...rest }) => rest),
       })
       if (out.length >= maxChats) break
     }
@@ -430,6 +538,8 @@ export class WhatsAppClient {
     await this.sock.readMessages(keys)
     const chat = this.chats.get(jid)
     if (chat) { chat.unreadCount = 0; this.chats.set(jid, chat) }
+    this.unread = this.unread.filter((m) => m.jid !== jid)
+    this.scheduleUnreadSave()
     return { jid, marked: keys.length }
   }
 
@@ -456,7 +566,10 @@ export class WhatsAppClient {
   // ---- status -------------------------------------------------------------
 
   status() {
-    const unreadChats = [...this.chats.values()].filter((c) => (c.unreadCount ?? 0) > 0).length
+    const unreadChats = new Set([
+      ...this.unread.map((m) => m.jid),
+      ...[...this.chats].filter(([, c]) => (c.unreadCount ?? 0) > 0).map(([jid]) => jid),
+    ]).size
     return {
       ok: true,
       connected: this.connection === 'open',

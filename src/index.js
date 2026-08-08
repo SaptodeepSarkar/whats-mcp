@@ -1,10 +1,22 @@
-// whats-mcp — entry point: boot the WhatsApp client, expose it over MCP stdio.
+// whats-mcp — entry point: boot the WhatsApp client, expose it over MCP.
 //
-// IMPORTANT (stdio hygiene): the MCP protocol runs over stdout — NOTHING may
-// be written to stdout except JSON-RPC. All logging goes to stderr (the
-// client logger is already pinned to stderr; qrcode is only rendered inside
-// tool results, never printed).
+// Two modes:
+//   stdio  (default)            — MCP JSON-RPC over stdin/stdout. Used by the
+//                                 smoke test and manual `npm start`.
+//   daemon (WHATSAPP_MCP_PORT)  — StreamableHTTP server bound to 127.0.0.1
+//                                 (path /mcp, plus GET /health). Used by the
+//                                 systemd user service so the WhatsApp
+//                                 connection lives 24/7 and Hermes connects
+//                                 over `url:` instead of spawning a child.
+//
+// IMPORTANT (stdio hygiene): in stdio mode NOTHING may be written to stdout
+// except JSON-RPC. All logging goes to stderr (the client logger is already
+// pinned to stderr; qrcode is only rendered inside tool results, never
+// printed). Daemon mode logs to stderr too (captured by journald).
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import http from 'node:http'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { openSync, closeSync, unlinkSync, readFileSync, writeSync, mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -65,17 +77,80 @@ const client = new WhatsAppClient({
 })
 
 const server = buildServer(client)
-const transport = new StdioServerTransport()
 
-async function main() {
-  await client.start() // starts connecting + QR flow immediately
+async function shutdown() {
+  await client.stop()
+  releaseLock()
+  process.exit(0)
+}
+process.on('SIGINT', shutdown)
+process.on('SIGTERM', shutdown)
+
+// ---------------------------------------------------------------------------
+// stdio mode
+// ---------------------------------------------------------------------------
+async function runStdio() {
+  const transport = new StdioServerTransport()
+  await client.start()
   await server.connect(transport)
 }
 
-main().catch((err) => {
+// ---------------------------------------------------------------------------
+// daemon mode — StreamableHTTP on 127.0.0.1:<WHATSAPP_MCP_PORT>/mcp
+// ---------------------------------------------------------------------------
+async function runDaemon(port) {
+  let transport = null // one session at a time (Hermes connects exactly one)
+  let mcpServer = null
+  const httpServer = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`)
+    if (req.method === 'GET' && url.pathname === '/health') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, linked: client.linked, connection: client.connection }))
+      return
+    }
+    if (url.pathname !== '/mcp') {
+      res.writeHead(404).end('not found')
+      return
+    }
+    const sessionId = req.headers['mcp-session-id']
+    try {
+      if (req.method === 'POST' && !sessionId) {
+        // new session: drop any stale one so a fresh client can always connect
+        // (the SDK rejects initialize on an already-initialized transport)
+        if (transport) {
+          try { await transport.close() } catch { /* ignore */ }
+          transport = null
+        }
+        mcpServer = buildServer(client) // fresh server instance per session
+        transport = new StreamableHTTPServerTransport({
+          sessionIdGenerator: () => randomUUID(),
+          onsessioninitialized: () => process.stderr.write('MCP session opened over HTTP\n'),
+        })
+        await mcpServer.connect(transport)
+      }
+      if (!transport) {
+        res.writeHead(404).end('no active MCP session')
+        return
+      }
+      await transport.handleRequest(req, res)
+      if (req.method === 'DELETE') transport = null
+    } catch (err) {
+      process.stderr.write(`daemon request error: ${err?.stack ?? err}\n`)
+      if (!res.headersSent) res.writeHead(500).end('internal error')
+    }
+  })
+  await client.start() // connects + syncs before serving
+  await new Promise((resolve, reject) => {
+    httpServer.once('error', reject)
+    httpServer.listen(port, '127.0.0.1', resolve)
+  })
+  process.stderr.write(`whats-mcp daemon listening on http://127.0.0.1:${port}/mcp (linked=${client.linked})\n`)
+}
+
+const daemonPort = process.env.WHATSAPP_MCP_PORT
+const main = daemonPort ? runDaemon(Number(daemonPort)) : runStdio()
+
+main.catch((err) => {
   process.stderr.write(`fatal: ${err?.stack ?? err}\n`)
   process.exit(1)
 })
-
-process.on('SIGINT', async () => { await client.stop(); releaseLock(); process.exit(0) })
-process.on('SIGTERM', async () => { await client.stop(); releaseLock(); process.exit(0) })

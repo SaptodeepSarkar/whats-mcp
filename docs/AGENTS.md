@@ -22,6 +22,21 @@ Durable reference for AI agents and humans working on this repo.
    session in `auth_info/` must survive restarts (regression-tested in smoke).
 7. **`contact` arguments resolve JID → digits(onWhatsApp) → name** via
    `client.resolveJid` — never write ad-hoc resolution in tools.
+8. **Baileys 6.7.24 has NO `fetchContacts()`/`fetchChats()`** (verified in the
+   installed lib). The contacts/chats index is seeded ONLY from socket events
+   (`messaging-history.set`, `contacts.upsert/update`, `chats.update`) and
+   persisted to `auth_dir/contacts.json`. The phone pushes a full history sync
+   only to a freshly-linked device — reconnects may get nothing, so the index
+   must always be rebuilt from disk on start.
+9. **Unread messages are persisted** to `auth_dir/unread.json` (debounced
+   writes) so the daemon can restart (systemd, boot) without losing what it
+   tracked. `markRead` clears the JID's entries and re-saves.
+10. **Daemon mode** (`WHATSAPP_MCP_PORT`): StreamableHTTP on 127.0.0.1, one
+    session at a time. A POST without `Mcp-Session-Id` always tears down any
+    stale transport and starts a fresh server+transport (the SDK rejects
+    initialize on an already-initialized transport with 400). DELETE ends the
+    session. Hermes connects via `url:` — it must NOT spawn a second instance
+    (the single-instance lock would kill it).
 
 ## Versioning / commits
 
@@ -35,9 +50,10 @@ Durable reference for AI agents and humans working on this repo.
   resolution, send/read/call primitives)
 - `src/server.js` — MCP tool definitions (zod schemas, `wrap()` convention:
   `{ content: [text JSON], structuredContent: data }`)
-- `src/index.js` — env wiring + stdio transport
-- `scripts/smoke-test.mjs` — end-to-end stdio test (add assertions here when
-  adding tools)
+- `src/index.js` — env wiring, single-instance lock, stdio mode (default) +
+  daemon mode (`WHATSAPP_MCP_PORT`, StreamableHTTP for systemd/Hermes)
+- `scripts/smoke-test.mjs` — end-to-end stdio + daemon test (add assertions
+  here when adding tools)
 
 ## Adding a tool checklist
 

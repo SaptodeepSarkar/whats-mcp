@@ -33,6 +33,8 @@ Key properties:
 
 - **Persistent session** — auth lives in `auth_info/` (git-ignored). Restart
   the server → reconnects with **no re-scan**.
+- **Persistent indexes** — contacts (`contacts.json`) and unread messages
+  (`unread.json`) are saved to the auth dir, so a daemon restart loses nothing.
 - **Auto-reconnect** — exponential backoff on drops; only a *logout* stops it.
 - **No browser** — pure WebSocket protocol implementation.
 - **Stdio-safe** — QR codes are returned as tool results (raw + ASCII), never
@@ -77,6 +79,15 @@ Standard `mcpServers` config (Claude Desktop / Cursor / etc.):
 
 ### Hermes Agent
 
+Connect Hermes to the **daemon** over HTTP (recommended — the systemd service
+owns the WhatsApp connection, see below):
+
+```bash
+hermes config set mcp_servers.whatsapp.url http://127.0.0.1:8787/mcp
+```
+
+or spawn the server per Hermes session (stdio):
+
 ```bash
 hermes config set mcp_servers.whatsapp.command node
 hermes config set mcp_servers.whatsapp.args '["/absolute/path/to/whats-mcp/src/index.js"]'
@@ -84,6 +95,24 @@ hermes config set mcp_servers.whatsapp.env.WHATSAPP_AUTH_DIR /absolute/path/to/w
 ```
 
 Then restart Hermes — tools appear as `mcp_whatsapp_whatsapp_get_qr`, etc.
+(One instance per auth dir: either the daemon **or** a spawned child, never
+both — the single-instance lock enforces this.)
+
+### 24/7 daemon (systemd)
+
+Keep the WhatsApp connection alive across reboots and logins:
+
+```bash
+# 1. install the unit (see ~/.config/systemd/user/whats-mcp.service in this repo's setup)
+systemctl --user daemon-reload
+systemctl --user enable --now whats-mcp
+loginctl enable-linger "$USER"   # start at boot, even before login
+```
+
+The daemon serves MCP on `http://127.0.0.1:8787/mcp` (plus `GET /health`),
+logs to journald (`journalctl --user -u whats-mcp -f`), and never unlinks the
+device on shutdown. Contacts and unread-message state are persisted inside the
+auth dir, so restarts lose nothing.
 
 ## Environment variables
 
@@ -92,6 +121,7 @@ Then restart Hermes — tools appear as `mcp_whatsapp_whatsapp_get_qr`, etc.
 | `WHATSAPP_AUTH_DIR` | `./auth_info` | Where the linked-device credentials live (keep private!) |
 | `WHATSAPP_LOG_LEVEL` | `warn` | `silent` \| `error` \| `warn` \| `info` \| `debug` — always to **stderr** |
 | `WHATSAPP_MARK_ONLINE` | `true` | `false` = don't mark online (phone keeps receiving its own push notifications) |
+| `WHATSAPP_MCP_PORT` | *(unset)* | Set to run as a daemon: StreamableHTTP on `127.0.0.1:<port>/mcp` instead of stdio |
 | `WHATSAPP_CONNECT_TIMEOUT` | `30` | Seconds send/read tools wait for the connection to be open |
 
 ## Tool reference
