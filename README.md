@@ -26,7 +26,7 @@ pure Node.js implementation. **No browser, no Puppeteer, no Chromium.**
 | Linking | `whatsapp_get_qr` (scan to link), `whatsapp_get_pairing_code` (link without QR), `whatsapp_get_status`, `whatsapp_logout` |
 | Contacts | `whatsapp_search_contacts` (by name or number) |
 | Sending | `whatsapp_send_message` (text / reply), `whatsapp_send_media` (image, audio/voice note, document) |
-| Reading | `whatsapp_read_chat` (recent messages), `whatsapp_read_unread` (unread chats + messages), `whatsapp_mark_read` |
+| Reading | `whatsapp_read_chat` (recent messages), `whatsapp_read_unread` (unread chats + messages), `whatsapp_mark_read` (one chat), `whatsapp_list_chats`, `whatsapp_mark_all_read` (batch read receipts, clears phone badges) |
 | Calls | `whatsapp_recent_calls`, `whatsapp_reject_call`, `whatsapp_call` (honest explainer — see Limitations) |
 
 Key properties:

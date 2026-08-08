@@ -80,6 +80,8 @@ export class WhatsAppClient {
     this.loadUnread()
     this.contactsSaveTimer = null
     this.loadContacts()
+    this.chatsSaveTimer = null
+    this.loadChats()
   }
 
   // ---- lifecycle ----------------------------------------------------------
@@ -125,6 +127,8 @@ export class WhatsAppClient {
     this.saveUnread()
     if (this.contactsSaveTimer) clearTimeout(this.contactsSaveTimer)
     this.saveContacts()
+    if (this.chatsSaveTimer) clearTimeout(this.chatsSaveTimer)
+    this.saveChats()
     if (this.sock) {
       try { this.sock.end(undefined) } catch { /* ignore */ }
     }
@@ -215,7 +219,7 @@ export class WhatsAppClient {
     })
 
     // history sync: seed contacts + chats
-    sock.ev.on('messaging-history.set', ({ chats = [], contacts = [] } = {}) => {
+    sock.ev.on('messaging-history.set', ({ chats = [], contacts = [], messages = [] } = {}) => {
       for (const c of chats) {
         this.chats.set(c.id, {
           unreadCount: c.unreadCount ?? 0,
@@ -225,9 +229,28 @@ export class WhatsAppClient {
         })
         if (c.lastMessage?.key) this.lastKeys.set(c.id, c.lastMessage.key)
       }
+      // sync messages (flat, reverse-chronological per batch): keep the newest
+      // per jid so mark-read has real keys even for chats whose sync omitted
+      // lastMessage (unread chats come through with counts but no message)
+      const latest = new Map()
+      for (const m of messages) {
+        const jid = m.key?.remoteJid
+        if (!jid || !m.key?.id) continue
+        const prev = latest.get(jid)
+        if (!prev || Number(m.messageTimestamp ?? 0) > Number(prev.messageTimestamp ?? 0)) latest.set(jid, m)
+      }
+      for (const [jid, m] of latest) {
+        if (!this.lastKeys.has(jid)) this.lastKeys.set(jid, m.key)
+        const chat = this.chats.get(jid)
+        if (chat && !chat.lastMessage) {
+          chat.lastMessage = { text: extractText(m), timestamp: tsToIso(m.messageTimestamp), fromMe: !!m.key?.fromMe }
+          this.chats.set(jid, chat)
+        }
+      }
       for (const c of contacts) this.contacts.set(c.id, c)
       this.logger.info(`history sync: ${contacts.length} contacts, ${chats.length} chats`)
       this.scheduleContactsSave()
+      this.scheduleChatsSave()
     })
 
     sock.ev.on('contacts.upsert', (upserts) => {
@@ -252,6 +275,7 @@ export class WhatsAppClient {
         }
         this.chats.set(u.id, prev)
       }
+      this.scheduleChatsSave()
     })
 
     // real-time incoming messages
@@ -275,6 +299,7 @@ export class WhatsAppClient {
           chat.unreadCount = (chat.unreadCount ?? 0) + 1
           chat.lastMessage = { text: entry.text, timestamp: entry.timestamp, fromMe: false }
           this.chats.set(jid, chat)
+          this.scheduleChatsSave()
           this.unread.push({ jid, id: m.key.id, timestamp: entry.timestamp, text: entry.text })
           if (this.unread.length > MAX_UNREAD) this.unread.splice(0, this.unread.length - MAX_UNREAD)
           this.scheduleUnreadSave()
@@ -393,12 +418,50 @@ export class WhatsAppClient {
     }
   }
 
+  loadChats() {
+    try {
+      const p = path.join(this.authDir, 'chats.json')
+      if (!existsSync(p)) return
+      const data = JSON.parse(readFileSync(p, 'utf8'))
+      if (!data || !Array.isArray(data.chats) || !Array.isArray(data.lastKeys)) return
+      for (const [jid, chat] of data.chats) {
+        if (jid && chat) this.chats.set(jid, { unreadCount: 0, lastMessage: null, ...chat })
+      }
+      for (const [jid, key] of data.lastKeys) {
+        if (jid && key && !this.lastKeys.has(jid)) this.lastKeys.set(jid, key)
+      }
+      this.logger.info(`loaded ${this.chats.size} persisted chats`)
+    } catch (err) {
+      this.logger.warn({ err: err?.message }, 'failed to load chats.json')
+    }
+  }
+
+  scheduleChatsSave() {
+    if (this.chatsSaveTimer) clearTimeout(this.chatsSaveTimer)
+    this.chatsSaveTimer = setTimeout(() => {
+      this.chatsSaveTimer = null
+      this.saveChats()
+    }, 1500)
+  }
+
+  saveChats() {
+    try {
+      const data = {
+        chats: [...this.chats].map(([jid, chat]) => [jid, { unreadCount: chat.unreadCount ?? 0, lastMessage: chat.lastMessage ?? null }]),
+        lastKeys: [...this.lastKeys].filter(([, k]) => k && k.id),
+      }
+      writeFileSync(path.join(this.authDir, 'chats.json'), JSON.stringify(data))
+    } catch (err) {
+      this.logger.warn({ err: err?.message }, 'failed to save chats.json')
+    }
+  }
+
   // Remove every WhatsApp credential/session file so the next boot starts a
   // fresh link (QR) flow. Without this, a logout leaves stale creds behind and
   // every restart retries the dead session instead of offering a QR.
-  // Keeps our own artifacts: .lock, contacts.json, unread.json, link-qr.*
+  // Keeps our own artifacts: .lock, contacts.json, chats.json, unread.json, link-qr.*
   clearAuthFiles() {
-    const keep = new Set(['.lock', 'contacts.json', 'unread.json'])
+    const keep = new Set(['.lock', 'contacts.json', 'chats.json', 'unread.json'])
     try {
       for (const name of readdirSync(this.authDir)) {
         if (keep.has(name) || name.startsWith('link-qr.')) continue
@@ -556,7 +619,40 @@ export class WhatsAppClient {
     if (chat) { chat.unreadCount = 0; this.chats.set(jid, chat) }
     this.unread = this.unread.filter((m) => m.jid !== jid)
     this.scheduleUnreadSave()
+    this.scheduleChatsSave()
     return { jid, marked: keys.length }
+  }
+
+  listChats(limit = 50) {
+    const out = []
+    for (const [jid, chat] of this.chats) {
+      out.push({
+        jid,
+        name: this.contactSummary(this.contacts.get(jid))?.name ?? null,
+        unreadCount: chat.unreadCount ?? 0,
+        lastMessage: chat.lastMessage ?? null,
+      })
+    }
+    return out
+      .sort((a, b) => String(b.lastMessage?.timestamp ?? '').localeCompare(String(a.lastMessage?.timestamp ?? '')))
+      .slice(0, limit)
+  }
+
+  async markAllRead() {
+    await this.ensureOpen()
+    const keys = []
+    for (const [jid, key] of this.lastKeys) {
+      if (key && !key.fromMe && !jid.startsWith('status@')) keys.push(key)
+    }
+    if (keys.length === 0) return { marked: 0, chats: 0, note: 'no tracked message keys yet' }
+    for (let i = 0; i < keys.length; i += 100) {
+      await this.sock.readMessages(keys.slice(i, i + 100))
+    }
+    for (const chat of this.chats.values()) chat.unreadCount = 0
+    this.unread = []
+    this.scheduleUnreadSave()
+    this.scheduleChatsSave()
+    return { marked: keys.length, chats: this.chats.size }
   }
 
   // ---- calls --------------------------------------------------------------

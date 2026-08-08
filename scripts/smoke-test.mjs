@@ -37,6 +37,7 @@ const required = [
   'whatsapp_get_status', 'whatsapp_get_qr', 'whatsapp_get_pairing_code',
   'whatsapp_search_contacts', 'whatsapp_send_message', 'whatsapp_send_media',
   'whatsapp_read_chat', 'whatsapp_read_unread', 'whatsapp_mark_read',
+  'whatsapp_list_chats', 'whatsapp_mark_all_read',
   'whatsapp_recent_calls', 'whatsapp_reject_call', 'whatsapp_call', 'whatsapp_logout',
 ]
 for (const r of required) check(`tool ${r}`, names.includes(r), `(have: ${names.join(', ')})`)
@@ -84,13 +85,27 @@ fs.writeFileSync(path.join(scratchAuth, 'creds.json'), '{}')
 fs.writeFileSync(path.join(scratchAuth, 'session-1.json'), '{}')
 fs.writeFileSync(path.join(scratchAuth, 'pre-key-1.json'), '{}')
 fs.writeFileSync(path.join(scratchAuth, 'contacts.json'), '[]')
+fs.writeFileSync(path.join(scratchAuth, 'chats.json'), '{"chats":[],"lastKeys":[]}')
 fs.writeFileSync(path.join(scratchAuth, 'unread.json'), '[]')
 fs.writeFileSync(path.join(scratchAuth, 'link-qr.txt'), 'x')
 const wc2 = new WhatsAppClient({ authDir: scratchAuth, logLevel: 'silent' })
 wc2.clearAuthFiles()
 check('clearAuthFiles removes creds/session/pre-key', !fs.existsSync(path.join(scratchAuth, 'creds.json')) && !fs.existsSync(path.join(scratchAuth, 'session-1.json')) && !fs.existsSync(path.join(scratchAuth, 'pre-key-1.json')))
-check('clearAuthFiles keeps index + qr artifacts', fs.existsSync(path.join(scratchAuth, 'contacts.json')) && fs.existsSync(path.join(scratchAuth, 'unread.json')) && fs.existsSync(path.join(scratchAuth, 'link-qr.txt')))
+check('clearAuthFiles keeps index + qr artifacts', fs.existsSync(path.join(scratchAuth, 'contacts.json')) && fs.existsSync(path.join(scratchAuth, 'chats.json')) && fs.existsSync(path.join(scratchAuth, 'unread.json')) && fs.existsSync(path.join(scratchAuth, 'link-qr.txt')))
 fs.rmSync(scratchAuth, { recursive: true, force: true })
+
+// 6c. chats persistence round-trip: loadChats restores the index + lastKeys
+//     (chat list and read-receipt keys must survive daemon restarts)
+const chatsAuth = path.join(root, '.smoke-auth-chats')
+fs.mkdirSync(chatsAuth, { recursive: true })
+fs.writeFileSync(path.join(chatsAuth, 'chats.json'), JSON.stringify({
+  chats: [['919999999999@s.whatsapp.net', { unreadCount: 3, lastMessage: { text: 'hi', timestamp: '2026-08-08T00:00:00.000Z', fromMe: false } }]],
+  lastKeys: [['919999999999@s.whatsapp.net', { remoteJid: '919999999999@s.whatsapp.net', id: 'ABCD', fromMe: false }]],
+}))
+const wc3 = new WhatsAppClient({ authDir: chatsAuth, logLevel: 'silent' })
+check('loadChats restores chat index', wc3.chats.size === 1 && wc3.chats.get('919999999999@s.whatsapp.net')?.unreadCount === 3)
+check('loadChats restores lastKeys', wc3.lastKeys.get('919999999999@s.whatsapp.net')?.id === 'ABCD')
+fs.rmSync(chatsAuth, { recursive: true, force: true })
 
 // 7. daemon mode: StreamableHTTP server (systemd deployment path)
 const daemonAuth = path.join(root, '.smoke-auth-daemon')

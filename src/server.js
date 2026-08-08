@@ -137,6 +137,23 @@ export function buildServer(client) {
     }),
   }, wrap(({ contact }) => client.markRead(contact)))
 
+  server.registerTool('whatsapp_list_chats', {
+    title: 'List chats',
+    description: 'List chats known to the daemon (history sync + live events): jid, contact name, unread count, last message.',
+    inputSchema: z.object({
+      limit: z.number().int().min(1).max(200).optional().describe('Max chats (default 50)'),
+    }),
+  }, wrap(({ limit = 50 }) => {
+    const chats = client.listChats(limit)
+    return { ok: true, chatCount: chats.length, chats }
+  }))
+
+  server.registerTool('whatsapp_mark_all_read', {
+    title: 'Mark all chats as read',
+    description: 'Send read receipts for the latest message of every tracked chat and clear all unread state. Read state is server-side and propagates to every linked device, clearing phone badges.',
+    inputSchema: z.object({}),
+  }, wrap(async () => client.markAllRead()))
+
   server.registerTool('whatsapp_recent_calls', {
     title: 'Recent incoming call events',
     description: 'Incoming call events seen since server start: offer/ringing/accept/reject/timeout/terminate, with video flag.',
