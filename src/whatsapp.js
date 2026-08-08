@@ -10,7 +10,7 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys'
 import pino from 'pino'
 import qrcode from 'qrcode-terminal'
-import { writeFileSync, readFileSync, unlinkSync, existsSync } from 'node:fs'
+import { writeFileSync, readFileSync, readdirSync, unlinkSync, existsSync } from 'node:fs'
 import path from 'node:path'
 
 const MAX_BUFFER = 1000
@@ -391,6 +391,22 @@ export class WhatsAppClient {
     } catch (err) {
       this.logger.warn({ err: err?.message }, 'failed to save contacts.json')
     }
+  }
+
+  // Remove every WhatsApp credential/session file so the next boot starts a
+  // fresh link (QR) flow. Without this, a logout leaves stale creds behind and
+  // every restart retries the dead session instead of offering a QR.
+  // Keeps our own artifacts: .lock, contacts.json, unread.json, link-qr.*
+  clearAuthFiles() {
+    const keep = new Set(['.lock', 'contacts.json', 'unread.json'])
+    try {
+      for (const name of readdirSync(this.authDir)) {
+        if (keep.has(name) || name.startsWith('link-qr.')) continue
+        if (name.endsWith('.json') || name.endsWith('.wa_session')) {
+          try { unlinkSync(path.join(this.authDir, name)) } catch { /* ignore */ }
+        }
+      }
+    } catch { /* ignore */ }
   }
 
   searchContacts(query, limit = 10) {

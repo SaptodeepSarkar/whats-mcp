@@ -178,7 +178,7 @@ export function buildServer(client) {
 
   server.registerTool('whatsapp_logout', {
     title: 'Log out this linked device',
-    description: 'Removes the device from your WhatsApp account (like tapping "Log out" on the phone). The auth folder is NOT deleted; a fresh QR scan re-links.',
+    description: 'Removes the device from your WhatsApp account (like tapping "Log out" on the phone) and clears the local credential files so a fresh QR is offered on the next restart.',
     inputSchema: z.object({}),
   }, wrap(async () => {
     if (client.sock) {
@@ -186,7 +186,8 @@ export function buildServer(client) {
     }
     client.linked = false
     client.qr = null
-    return { ok: true, message: 'logged out — the device is removed from WhatsApp. Restart the server and scan a new QR to re-link.' }
+    client.clearAuthFiles()
+    return { ok: true, message: 'logged out — the device is removed from WhatsApp and local credentials cleared. Restart the server and scan a new QR to re-link.' }
   }))
 
   return server
